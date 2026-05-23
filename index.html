@@ -626,8 +626,8 @@ let moveHandLandmarks = null;
 const videoEl = document.getElementById('input_video');
 
 const GRID_SIZE = 20;           
-const STEP_THRESHOLD = 32;      
-const PINCH_THRESHOLD = 15;     
+const STEP_THRESHOLD = 20;  // Optimized for responsiveness
+const PINCH_THRESHOLD = 40; // Balanced for reliable detection    
 const CLOSE_THRESHOLD = 50;     
 const MIN_POINTS = 4;           
 
@@ -672,12 +672,12 @@ function pointInPolygon(pt, poly) {
 }
 
 // ══════════════════════════════════════════════════════════
-//  MEDIAPIPE SETUP
+//  MEDIAPIPE SETUP (Optimized for Web Performance)
 // ══════════════════════════════════════════════════════════
 const mpHands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
 mpHands.setOptions({
   maxNumHands: 2, 
-  modelComplexity: 1,
+  modelComplexity: 0, // HUGE Performance boost for web
   minDetectionConfidence: 0.7, 
   minTrackingConfidence: 0.6
 });
@@ -686,7 +686,7 @@ mpHands.onResults(r => {
   moveHandLandmarks = null;
   if (r.multiHandLandmarks && r.multiHandedness) {
     for (let i = 0; i < r.multiHandLandmarks.length; i++) {
-      let label = r.multiHandedness[i].label; // MediaPipe label
+      let label = r.multiHandedness[i].label; 
       if (label === 'Right') drawHandLandmarks = r.multiHandLandmarks[i];
       else if (label === 'Left') moveHandLandmarks = r.multiHandLandmarks[i];
     }
@@ -930,14 +930,21 @@ new p5(function(p) {
         selectedShape = hoveredShape;
       }
 
+      // Smooth Delta Movement 
       if (isDragging && selectedShape && movePrevFx !== null) {
         let dx = moveSmoothedFx - movePrevFx;
         let dy = moveSmoothedFy - movePrevFy;
         
-        for (let pt of selectedShape.pts) {
-          pt.x += dx;
-          pt.y += dy;
+        // Update all pre-computed arrays to prevent lag recalculations
+        for (let pt of selectedShape.pts) { pt.x += dx; pt.y += dy; }
+        for (let pt of selectedShape.insetPts) { pt.x += dx; pt.y += dy; }
+        for (let line of selectedShape.borderLines) {
+           for(let pt of line) { pt.x += dx; pt.y += dy; }
         }
+        selectedShape.bounds.minX += dx;
+        selectedShape.bounds.maxX += dx;
+        selectedShape.bounds.minY += dy;
+        selectedShape.bounds.maxY += dy;
       }
 
       movePrevFx = moveSmoothedFx;
@@ -1024,7 +1031,7 @@ new p5(function(p) {
   };
 
   // ══════════════════════════════════════════════════════════
-  //  SHAPE GENERATION
+  //  SHAPE GENERATION (Optimized)
   // ══════════════════════════════════════════════════════════
   function finalizeShape() {
     isDrawing = false; 
@@ -1048,8 +1055,27 @@ new p5(function(p) {
     let col2 = shuffled[1 % shuffled.length];
     let col3 = shuffled[2 % shuffled.length];
     
+    // PRE-CALCULATE ALL GEOMETRY TO PREVENT FRAME DROPS
+    let insetPts = getOffsetPolygon(livePts, -1.5);
+    let borderLines = [];
+    let borderSteps = 4;
+    for (let i = 0; i < borderSteps; i++) {
+      borderLines.push(getOffsetPolygon(livePts, i * 0.6));
+    }
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let pt of livePts) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    
     shapes.push({
       pts: [...livePts],
+      insetPts: insetPts,
+      borderLines: borderLines,
+      bounds: {minX, minY, maxX, maxY},
       mode: mode,
       params: params,
       c1: hexToRgb(col1),
@@ -1110,7 +1136,7 @@ new p5(function(p) {
   }
 
   // ══════════════════════════════════════════════════════════
-  //  RENDERING METALLIC FRAME
+  //  RENDERING METALLIC FRAME (Optimized)
   // ══════════════════════════════════════════════════════════
   function renderShape(sh) {
     shaderGraphics.shader(mathShader);
@@ -1124,17 +1150,10 @@ new p5(function(p) {
 
     shaderGraphics.quad(-1, -1, 1, -1, 1, 1, -1, 1);
 
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (let pt of sh.pts) {
-      if (pt.x < minX) minX = pt.x;
-      if (pt.y < minY) minY = pt.y;
-      if (pt.x > maxX) maxX = pt.x;
-      if (pt.y > maxY) maxY = pt.y;
-    }
-
     p.push();
     let ctx = p.drawingContext;
     
+    // Outer Shadow
     ctx.beginPath();
     ctx.moveTo(sh.pts[0].x, sh.pts[0].y);
     for (let i = 1; i < sh.pts.length; i++) ctx.lineTo(sh.pts[i].x, sh.pts[i].y);
@@ -1147,40 +1166,39 @@ new p5(function(p) {
     ctx.fill();
     ctx.shadowColor = 'transparent'; 
 
-    let insetPts = getOffsetPolygon(sh.pts, -1.5); 
-
+    // Inner Mask
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(insetPts[0].x, insetPts[0].y);
-    for (let i = 1; i < insetPts.length; i++) ctx.lineTo(insetPts[i].x, insetPts[i].y);
+    ctx.moveTo(sh.insetPts[0].x, sh.insetPts[0].y);
+    for (let i = 1; i < sh.insetPts.length; i++) ctx.lineTo(sh.insetPts[i].x, sh.insetPts[i].y);
     ctx.closePath();
     ctx.clip();
     p.image(shaderGraphics, 0, 0);
     ctx.restore();
 
+    // Inner Stroke
     ctx.strokeStyle = '#141414'; 
     ctx.lineWidth = 0.75;
     ctx.lineJoin = 'miter';
     ctx.beginPath();
-    ctx.moveTo(insetPts[0].x, insetPts[0].y);
-    for (let i = 1; i < insetPts.length; i++) ctx.lineTo(insetPts[i].x, insetPts[i].y);
+    ctx.moveTo(sh.insetPts[0].x, sh.insetPts[0].y);
+    for (let i = 1; i < sh.insetPts.length; i++) ctx.lineTo(sh.insetPts[i].x, sh.insetPts[i].y);
     ctx.closePath();
     ctx.stroke();
 
-    let borderSteps = 4;
-    for (let i = 0; i < borderSteps; i++) {
-      let t = i / borderSteps;
+    // Pre-computed Border Steps
+    for (let i = 0; i < sh.borderLines.length; i++) {
+      let t = i / sh.borderLines.length;
       let shade = p.map(t, 0, 1, 230, 80); 
       
-      let grad = ctx.createLinearGradient(minX, minY, maxX, maxY);
+      let grad = ctx.createLinearGradient(sh.bounds.minX, sh.bounds.minY, sh.bounds.maxX, sh.bounds.maxY);
       grad.addColorStop(0, `rgb(${shade + 40}, ${shade + 40}, ${shade + 40})`);
       grad.addColorStop(1, `rgb(${shade - 40}, ${shade - 40}, ${shade - 40})`);
       
       ctx.strokeStyle = grad;
       ctx.lineWidth = 0.75; 
       
-      let offPts = getOffsetPolygon(sh.pts, i * 0.6); 
-      
+      let offPts = sh.borderLines[i];
       ctx.beginPath();
       ctx.moveTo(offPts[0].x, offPts[0].y);
       for(let j=1; j<offPts.length; j++) ctx.lineTo(offPts[j].x, offPts[j].y);
